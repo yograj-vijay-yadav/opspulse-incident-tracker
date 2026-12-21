@@ -7,8 +7,11 @@ import {
   addIncidentNote,
   deleteIncident,
 } from "../controllers/incidentController.js";
+import { requireDatabase } from "../middleware/requireDatabase.js";
 
 const router = express.Router();
+
+router.use(requireDatabase);
 
 router.route("/").get(getIncidents).post(createIncident);
 router.route("/:id").get(getIncidentById).put(updateIncident).delete(deleteIncident);

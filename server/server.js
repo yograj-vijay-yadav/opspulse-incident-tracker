@@ -10,26 +10,40 @@ dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/opspulse";
+
+// Fail fast when the database is unavailable instead of buffering queries.
+mongoose.set("bufferCommands", false);
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: "100kb" }));
 app.use(morgan("dev"));
 
-app.get("/api/health", (req, res) => res.json({ status: "ok", service: "OpsPulse API" }));
+app.get("/api/health", (req, res) => {
+  res.status(200).json({
+    status: "ok",
+    service: "OpsPulse API",
+    database: mongoose.connection.readyState === 1 ? "connected" : "disconnected",
+  });
+});
+
 app.use("/api/incidents", incidentRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
 
-const startServer = async () => {
-  try {
-    await mongoose.connect(process.env.MONGO_URI);
-    console.log("MongoDB connected");
-    app.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
-  } catch (error) {
-    console.error("MongoDB connection failed:", error.message);
-    process.exit(1);
-  }
+const startServer = () => {
+  app.listen(PORT, () => {
+    console.log(`OpsPulse API running on http://localhost:${PORT}`);
+  });
+
+  mongoose
+    .connect(MONGO_URI, { serverSelectionTimeoutMS: 5000 })
+    .then(() => console.log("MongoDB connected"))
+    .catch((error) => {
+      console.error("MongoDB connection failed:", error.message);
+      console.error("The API stays online. The health endpoint reports database: disconnected.");
+    });
 };
 
 startServer();

@@ -1,29 +1,48 @@
 import Incident from "../models/Incident.js";
+import { HttpError } from "../utils/errors.js";
+import {
+  parseIncidentQuery,
+  validateCreateIncident,
+  validateIncidentId,
+  validateNote,
+  validateUpdateIncident,
+} from "../utils/validation.js";
+import {
+  buildAuditEvent,
+  buildCreationEvent,
+  buildIncidentFilter,
+  getGlobalStats,
+} from "../services/incidentService.js";
+
+const findIncidentOr404 = async (id) => {
+  const incident = await Incident.findById(id);
+  if (!incident) throw new HttpError(404, "Incident not found");
+  return incident;
+};
 
 export const getIncidents = async (req, res, next) => {
   try {
-    const { search, severity, status } = req.query;
-    const filter = {};
+    const query = parseIncidentQuery(req.query);
+    const filter = buildIncidentFilter(query);
+    const skip = (query.page - 1) * query.limit;
 
-    if (severity && severity !== "ALL") filter.severity = severity;
-    if (status && status !== "ALL") filter.status = status;
-    if (search && search.trim()) {
-      const regex = new RegExp(search.trim(), "i");
-      filter.$or = [{ title: regex }, { service: regex }, { assignee: regex }];
-    }
+    const [incidents, totalMatching, stats] = await Promise.all([
+      Incident.find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(query.limit),
+      Incident.countDocuments(filter),
+      getGlobalStats(),
+    ]);
 
-    const incidents = await Incident.find(filter).sort({ createdAt: -1 });
-    const all = await Incident.find({}, "status severity");
-
-    const stats = {
-      total: all.length,
-      open: all.filter((i) => i.status === "Open").length,
-      investigating: all.filter((i) => i.status === "Investigating").length,
-      resolved: all.filter((i) => i.status === "Resolved").length,
-      critical: all.filter((i) => i.severity === "P1" && i.status !== "Resolved").length,
-    };
-
-    res.status(200).json({ success: true, stats, count: incidents.length, data: incidents });
+    res.status(200).json({
+      success: true,
+      stats,
+      pagination: {
+        page: query.page,
+        limit: query.limit,
+        total: totalMatching,
+        totalPages: Math.ceil(totalMatching / query.limit),
+      },
+      data: incidents,
+    });
   } catch (error) {
     next(error);
   }
@@ -31,11 +50,8 @@ export const getIncidents = async (req, res, next) => {
 
 export const getIncidentById = async (req, res, next) => {
   try {
-    const incident = await Incident.findById(req.params.id);
-    if (!incident) {
-      res.status(404);
-      throw new Error("Incident not found");
-    }
+    const id = validateIncidentId(req.params.id);
+    const incident = await findIncidentOr404(id);
     res.status(200).json({ success: true, data: incident });
   } catch (error) {
     next(error);
@@ -44,20 +60,15 @@ export const getIncidentById = async (req, res, next) => {
 
 export const createIncident = async (req, res, next) => {
   try {
-    const { title, service, severity, status, description, assignee } = req.body;
-    if (!title || !service || !description) {
-      res.status(400);
-      throw new Error("Title, service, and description are required");
-    }
-    const incident = await Incident.create({
-      title,
-      service,
-      severity,
-      status,
-      description,
-      assignee: assignee || "Unassigned",
+    const payload = validateCreateIncident(req.body);
+    const incident = new Incident({
+      ...payload,
+      resolvedAt: payload.status === "Resolved" ? new Date() : null,
     });
-    res.status(201).json({ success: true, data: incident });
+    incident.notes.push(buildCreationEvent(incident));
+
+    const saved = await incident.save();
+    res.status(201).json({ success: true, data: saved });
   } catch (error) {
     next(error);
   }
@@ -65,15 +76,39 @@ export const createIncident = async (req, res, next) => {
 
 export const updateIncident = async (req, res, next) => {
   try {
-    const incident = await Incident.findByIdAndUpdate(req.params.id, req.body, {
-      new: true,
-      runValidators: true,
-    });
-    if (!incident) {
-      res.status(404);
-      throw new Error("Incident not found");
+    const id = validateIncidentId(req.params.id);
+    const updates = validateUpdateIncident(req.body);
+
+    const incident = await findIncidentOr404(id);
+
+    const changes = [];
+    for (const field of ["status", "severity", "assignee"]) {
+      if (updates[field] !== undefined && updates[field] !== incident[field]) {
+        changes.push({ field, from: incident[field], to: updates[field] });
+      }
     }
-    res.status(200).json({ success: true, data: incident });
+
+    for (const field of ["title", "service", "description", "severity", "status", "assignee"]) {
+      if (updates[field] !== undefined) {
+        incident[field] = updates[field];
+      }
+    }
+
+    if (incident.status === "Resolved") {
+      if (!incident.resolvedAt) {
+        incident.resolvedAt = new Date();
+      }
+    } else {
+      incident.resolvedAt = null;
+    }
+
+    const auditEvent = buildAuditEvent(changes);
+    if (auditEvent) {
+      incident.notes.push(auditEvent);
+    }
+
+    const saved = await incident.save();
+    res.status(200).json({ success: true, data: saved });
   } catch (error) {
     next(error);
   }
@@ -81,19 +116,18 @@ export const updateIncident = async (req, res, next) => {
 
 export const addIncidentNote = async (req, res, next) => {
   try {
-    const { text, author } = req.body;
-    if (!text || !text.trim()) {
-      res.status(400);
-      throw new Error("Note text is required");
-    }
-    const incident = await Incident.findById(req.params.id);
-    if (!incident) {
-      res.status(404);
-      throw new Error("Incident not found");
-    }
-    incident.notes.push({ text: text.trim(), author: author?.trim() || "On-Call Engineer" });
-    await incident.save();
-    res.status(201).json({ success: true, data: incident });
+    const id = validateIncidentId(req.params.id);
+    const note = validateNote(req.body);
+
+    const incident = await findIncidentOr404(id);
+    incident.notes.push({
+      text: note.text,
+      author: note.author,
+      isSystemEvent: false,
+    });
+
+    const saved = await incident.save();
+    res.status(201).json({ success: true, data: saved });
   } catch (error) {
     next(error);
   }
@@ -101,11 +135,10 @@ export const addIncidentNote = async (req, res, next) => {
 
 export const deleteIncident = async (req, res, next) => {
   try {
-    const incident = await Incident.findByIdAndDelete(req.params.id);
-    if (!incident) {
-      res.status(404);
-      throw new Error("Incident not found");
-    }
+    const id = validateIncidentId(req.params.id);
+    const incident = await Incident.findByIdAndDelete(id);
+    if (!incident) throw new HttpError(404, "Incident not found");
+
     res.status(200).json({ success: true, message: "Incident deleted" });
   } catch (error) {
     next(error);
