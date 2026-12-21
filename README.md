@@ -534,11 +534,11 @@ For a deployed frontend, set `VITE_API_URL` to the deployed API base URL **befor
 
 ## 7. Screenshots or demonstration
 
-![OpsPulse Dashboard](docs/screenshots/dashboard.png)
+![OpsPulse Dashboard](docs/dashboard.png)
 
-![Incident Details Drawer](docs/screenshots/incident-details.png)
+![Incident Details Drawer](docs/incident-details.png)
 
-![Activity Timeline](docs/screenshots/incident-timeline.png)
+![Activity Timeline](docs/incident-timeline.png)
 
 - **Dashboard (`docs/screenshots/dashboard.png`):** Summary KPI cards (including MTTR), debounced search, severity/status filters, CSV export, SLA badges, and 6 seeded incidents.
 - **Incident Details (`docs/screenshots/incident-details.png`):** Right-side drawer displaying severity/status badges, service metadata, SLA risk target/deadline, and edit/delete actions.
